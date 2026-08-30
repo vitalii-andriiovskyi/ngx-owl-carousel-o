@@ -3234,6 +3234,70 @@ describe('StageComponent in context of CarouselComponent (integrated tests): ', 
       .toBe('');
   }));
   // the ending of tests
+
+  describe(`DRAG WITH NO ACTIVE GESTURE (issue #203)`, () => {
+    const html = `
+      <div style="width: 920px; margin: auto">
+        <owl-carousel-o [options]="{nav: true}">
+          <ng-template carouselSlide>Slide 1</ng-template>
+          <ng-template carouselSlide>Slide 2</ng-template>
+          <ng-template carouselSlide>Slide 3</ng-template>
+        </owl-carousel-o>
+      </div>
+    `;
+
+    it("shouldn't throw when a drag-move runs after stage.start was cleared", fakeAsync(() => {
+      fixtureHost = createTestComponent(html);
+      deCarouselComponent = fixtureHost.debugElement.query(
+        By.css('owl-carousel-o')
+      );
+      tick();
+      fixtureHost.detectChanges();
+
+      deStageWrapper = deCarouselComponent.query(By.css('owl-stage'));
+      const stage: any = deStageWrapper.componentInstance;
+
+      // A leaked document listener fires after the gesture ended: the drag
+      // state is reset but `is('dragging')` is still true, so
+      // `defineNewCoordsDrag` returns coords instead of false and
+      // `_drag.stage.start.x` used to throw.
+      stage._enterDragging();
+      stage._drag.pointer = { x: 10, y: 10 };
+      stage._drag.stage.start = null;
+
+      expect(() => {
+        triggerMouseEvent(document, 'mousemove', { clientX: 40, clientY: 10 });
+        tick();
+      }).not.toThrow();
+
+      discardPeriodicTasks();
+    }));
+
+    it("shouldn't throw on touchcancel with no matching touchstart", fakeAsync(() => {
+      fixtureHost = createTestComponent(html);
+      deCarouselComponent = fixtureHost.debugElement.query(
+        By.css('owl-carousel-o')
+      );
+      tick();
+      fixtureHost.detectChanges();
+
+      deStageWrapper = deCarouselComponent.query(By.css('owl-stage'));
+
+      // `onTouchCancel` is a host listener with no drag guard, so it reaches
+      // `_onDragEnd` while the unlisten functions were never assigned. This is
+      // also what a two-finger touchstart followed by a cancel produces.
+      expect(() => {
+        triggerTouchEvent(deStageWrapper.nativeElement, 'touchcancel', {
+          clientX: 10,
+          clientY: 10,
+        });
+        tick();
+      }).not.toThrow();
+
+      discardPeriodicTasks();
+    }));
+  });
+
 });
 
 @Component({

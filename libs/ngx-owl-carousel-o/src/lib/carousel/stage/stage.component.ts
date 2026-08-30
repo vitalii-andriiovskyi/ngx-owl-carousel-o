@@ -103,28 +103,28 @@ export class StageComponent implements OnInit, OnDestroy {
   /**
    * Function wich will be returned after attaching listener to 'mousemove' event
    */
-  listenerMouseMove!: () => void;
+  listenerMouseMove?: () => void;
   /**
    * Function wich will be returned after attaching listener to 'touchmove' event
    */
-  listenerTouchMove!: () => void;
+  listenerTouchMove?: () => void;
   /**
    * Function wich will be returned after attaching listener to 'mousemove' event
    */
-  listenerOneMouseMove!: () => void;
+  listenerOneMouseMove?: () => void;
   /**
    * Function wich will be returned after attaching listener to 'touchmove' event
    */
-  listenerOneTouchMove!: () => void;
+  listenerOneTouchMove?: () => void;
 
   /**
    * Function wich will be returned after attaching listener to 'mouseup' event
    */
-  listenerMouseUp!: () => void;
+  listenerMouseUp?: () => void;
   /**
    * Function wich will be returned after attaching listener to 'touchend' event
    */
-  listenerTouchEnd!: () => void;
+  listenerTouchEnd?: () => void;
 
   /**
    * Function wich will be returned after attaching listener to 'click' event
@@ -214,6 +214,31 @@ export class StageComponent implements OnInit, OnDestroy {
 
   ngOnDestroy() {
     this._oneMoveSubsription.unsubscribe();
+    // Destroying mid-gesture used to leave the document-level drag listeners
+    // attached; they then fired against a stage that is gone.
+    this._unbindDocumentDragListeners();
+  }
+
+  /**
+   * Drops the document-level listeners attached during a drag.
+   *
+   * Safe when some or all of them were never attached: a `touchcancel` with no
+   * matching `touchstart`, or a second start before the previous end.
+   */
+  private _unbindDocumentDragListeners() {
+    this.listenerOneMouseMove?.();
+    this.listenerOneTouchMove?.();
+    this.listenerMouseMove?.();
+    this.listenerTouchMove?.();
+    this.listenerMouseUp?.();
+    this.listenerTouchEnd?.();
+
+    this.listenerOneMouseMove = undefined;
+    this.listenerOneTouchMove = undefined;
+    this.listenerMouseMove = undefined;
+    this.listenerTouchMove = undefined;
+    this.listenerMouseUp = undefined;
+    this.listenerTouchEnd = undefined;
   }
 
   /**
@@ -249,6 +274,11 @@ export class StageComponent implements OnInit, OnDestroy {
     if (event.which === 3) {
       return;
     }
+
+    // A second start without releasing the previous listeners leaks them.
+    // WebKit synthesizes `mousedown` after `touchstart`, so this is reachable
+    // in a normal touch gesture.
+    this._unbindDocumentDragListeners();
 
     const stage: Coords = this._prepareDragging(event);
     this._drag.time = new Date().getTime();
@@ -287,6 +317,10 @@ export class StageComponent implements OnInit, OnDestroy {
    * @param event event objech of mouse or touch event
    */
   private _oneMouseTouchMove(event: MouseEvent | TouchEvent) {
+    if (!this._drag.pointer || !this._drag.stage.start) {
+      return;
+    }
+
     const delta = this._difference(this._drag.pointer, this._pointer(event));
     if (this.listenerATag) {
       this.listenerATag();
@@ -302,8 +336,10 @@ export class StageComponent implements OnInit, OnDestroy {
     ) {
       return;
     }
-    this.listenerOneMouseMove();
-    this.listenerOneTouchMove();
+    this.listenerOneMouseMove?.();
+    this.listenerOneTouchMove?.();
+    this.listenerOneMouseMove = undefined;
+    this.listenerOneTouchMove = undefined;
     this._drag.moving = true;
 
     this.blockClickAnchorInDragging(event);
@@ -346,6 +382,13 @@ export class StageComponent implements OnInit, OnDestroy {
    * @param event - The event arguments.
    */
   private _onDragMove(event: MouseEvent | TouchEvent) {
+    // `CarouselService.difference()` already tolerates a null vector, so
+    // `defineNewCoordsDrag` still returns coords while `_drag.stage.start` is
+    // null and the read below throws. Issue #203.
+    if (!this._drag.stage.start) {
+      return;
+    }
+
     let stage: Coords;
     const stageOrExit: boolean | Coords =
       this.carouselService.defineNewCoordsDrag(event, this._drag);
@@ -366,16 +409,18 @@ export class StageComponent implements OnInit, OnDestroy {
    * @param coordinate coordinate to be set to .owl-stage
    */
   private _animate(coordinate: number) {
+    const stageEl = this.el.nativeElement?.children?.[0];
+
+    if (!stageEl) {
+      return;
+    }
+
     this.renderer.setStyle(
-      this.el.nativeElement.children[0],
+      stageEl,
       'transform',
       `translate3d(${coordinate}px,0px,0px`
     );
-    this.renderer.setStyle(
-      this.el.nativeElement.children[0],
-      'transition',
-      '0s'
-    );
+    this.renderer.setStyle(stageEl, 'transition', '0s');
   }
 
   /**
@@ -386,29 +431,32 @@ export class StageComponent implements OnInit, OnDestroy {
    */
   private _onDragEnd(event: MouseEvent | TouchEvent) {
     this.carouselService.owlDOMData.isGrab = false;
-    this.listenerOneMouseMove();
-    this.listenerOneTouchMove();
 
-    if (this._drag.moving) {
-      this.renderer.setStyle(
-        this.el.nativeElement.children[0],
-        'transform',
-        ``
-      );
-      this.renderer.setStyle(
-        this.el.nativeElement.children[0],
-        'transition',
-        this.carouselService.speed(
-          +(this.carouselService?.settings?.dragEndSpeed || 0) ||
-            this.carouselService.settings.smartSpeed
-        ) /
-          1000 +
-          's'
-      );
+    const wasMoving = this._drag.moving;
+
+    // `onTouchCancel` reaches this with no active gesture, so the unlisten
+    // functions may never have been assigned. Release them before `_drag` is
+    // reset below, so a late move cannot read a nulled `stage.start`.
+    this._unbindDocumentDragListeners();
+
+    if (wasMoving) {
+      const stageEl = this.el.nativeElement?.children?.[0];
+
+      if (stageEl) {
+        this.renderer.setStyle(stageEl, 'transform', ``);
+        this.renderer.setStyle(
+          stageEl,
+          'transition',
+          this.carouselService.speed(
+            +(this.carouselService?.settings?.dragEndSpeed || 0) ||
+              this.carouselService.settings.smartSpeed
+          ) /
+            1000 +
+            's'
+        );
+      }
 
       this._finishDragging(event);
-      this.listenerMouseMove();
-      this.listenerTouchMove();
     }
 
     this._drag = {
@@ -425,8 +473,6 @@ export class StageComponent implements OnInit, OnDestroy {
     };
 
     // this.carouselService.trigger('dragged');
-    this.listenerMouseUp();
-    this.listenerTouchEnd();
   }
 
   /**
